@@ -1,0 +1,128 @@
+name: Full-Windows-10-QEMU-RDP-Full
+
+on:
+  workflow_dispatch:
+
+jobs:
+  win10:
+    runs-on: ubuntu-latest
+    timeout-minutes: 480
+
+    steps:
+      - name: Install QEMU + Tools
+        run: |
+          sudo apt update
+          sudo apt install -y qemu-system-x86 qemu-utils genisoimage wget
+
+      - name: Download Windows 10 Pro ISO
+        run: |
+          mkdir win10
+          cd win10
+          wget -O win10.iso https://archive.org/download/windows10_22h2_english/Win10_22H2_English_x64.iso
+          echo "ISO tải xong!"
+
+      - name: Create 60GB Windows Disk
+        run: |
+          cd win10
+          qemu-img create -f qcow2 win10.qcow2 60G
+          echo "Đã tạo ổ ảo 60GB"
+
+      - name: Create Autounattend (Auto RDP + User + Post-Install Scripts)
+        run: |
+          cat << 'EOF' > win10/Autounattend.xml
+<?xml version="1.0" encoding="utf-8"?>
+<unattend xmlns="urn:schemas-microsoft-com:unattend">
+  <settings pass="oobeSystem">
+    <component name="Microsoft-Windows-Shell-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+      <UserAccounts>
+        <LocalAccounts>
+          <LocalAccount wcm:action="add">
+            <Name>RDP</Name>
+            <Group>Administrators</Group>
+            <Password>
+              <Value>P@ssw0rd123</Value>
+              <PlainText>true</PlainText>
+            </Password>
+          </LocalAccount>
+        </LocalAccounts>
+      </UserAccounts>
+      <AutoLogon>
+        <Username>RDP</Username>
+        <Password>
+          <Value>P@ssw0rd123</Value>
+          <PlainText>true</PlainText>
+        </Password>
+        <Enabled>true</Enabled>
+      </AutoLogon>
+      <FirstLogonCommands>
+        <SynchronousCommand wcm:action="add">
+          <CommandLine>C:\Setup\postinstall.bat</CommandLine>
+          <Order>1</Order>
+        </SynchronousCommand>
+      </FirstLogonCommands>
+    </component>
+  </settings>
+
+  <settings pass="specialize">
+    <component name="Microsoft-Windows-TerminalServices-LocalSessionManager" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+      <fDenyTSConnections>false</fDenyTSConnections>
+    </component>
+
+    <component name="Microsoft-Windows-TerminalServices-RDP-WinStationExtensions" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+      <UserAuthentication>0</UserAuthentication>
+      <SecurityLayer>0</SecurityLayer>
+    </component>
+  </settings>
+</unattend>
+EOF
+
+          # Tạo script post-install
+          mkdir -p win10/Setup
+          cat << 'EOB' > win10/Setup/postinstall.bat
+@echo off
+echo Auto-install apps...
+
+:: Install Chocolatey (package manager)
+@powershell -NoProfile -ExecutionPolicy Bypass -Command "Set-ExecutionPolicy Bypass -Scope Process; iex ((New-Object System.Net.WebClient).DownloadString('https://community.chocolatey.org/install.ps1'))"
+
+:: Install Chrome, 7zip, VB-Audio
+choco install googlechrome -y
+choco install 7zip -y
+choco install vbaudio-virtualcable -y
+
+:: Install Tailscale
+powershell -Command "Invoke-WebRequest https://tailscale.com/install.ps1 -UseBasicParsing | Invoke-Expression"
+tailscale up --authkey=%TAILSCALE_AUTH_KEY% --ssh
+
+EOB
+
+          # Tạo ISO Autounattend
+          genisoimage -o win10/autounattend.iso -J -R win10/Autounattend.xml
+          echo "ISO autounattend đã tạo!"
+
+      - name: Boot Windows 10 Setup + Auto Install
+        run: |
+          cd win10
+          echo "Boot Windows 10... Quá trình cài đặt mất 10–20 phút."
+
+          sudo qemu-system-x86_64 \
+            -m 6G \
+            -smp 4 \
+            -hda win10.qcow2 \
+            -cdrom win10.iso \
+            -drive file=autounattend.iso,media=cdrom \
+            -boot d \
+            -netdev user,id=n1,hostfwd=tcp::3389-:3389 \
+            -device e1000,netdev=n1 \
+            -vga qxl \
+            -display vnc=:1 &
+
+          sleep 1200
+          echo "Cài đặt đang chạy..."
+
+      - name: Keep Alive
+        run: |
+          while true; do
+            echo "Windows 10 đang chạy. RDP + VNC sẵn sàng!"
+            sleep 300
+          done
